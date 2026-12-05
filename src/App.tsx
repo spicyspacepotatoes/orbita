@@ -36,9 +36,39 @@ const CURVE_LIST: AutoOrbitCurve[] = [
   'pendulum',
 ];
 
+function computeVisualSignature(s: OrbitaSettings): string {
+  return [
+    s.folds,
+    s.mirror,
+    s.spiralTwist,
+    s.recursionDepth,
+    s.recursionMode,
+    s.recursionScale,
+    s.recursionOffset,
+    s.brushType,
+    s.brushSize,
+    s.opacity,
+    s.glow,
+    s.blendMode,
+    s.paletteId,
+    s.colorMode,
+    s.fixedColor,
+    s.cycleSpeed,
+    s.autoOrbitCurve,
+    s.orbitHarmonicP,
+    s.orbitHarmonicQ,
+    s.orbitSpeed,
+  ].join('|');
+}
+
+const INITIAL_SETTINGS: OrbitaSettings = {
+  ...DEFAULT_SETTINGS,
+  ...STUDIO_PRESETS[0].settings,
+};
+
 export default function App() {
   const canvasRef = useRef<MandalaCanvasHandle | null>(null);
-  const [settings, setSettings] = useState<OrbitaSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<OrbitaSettings>(INITIAL_SETTINGS);
   const [activePresetId, setActivePresetId] = useState<string | null>(
     STUDIO_PRESETS[0].id
   );
@@ -49,22 +79,41 @@ export default function App() {
     count: 0,
   });
 
+  // Tracks the last signature already rendered via mount/preset/reset/mutate/manual redraw
+  const lastRenderedSigRef = useRef<string>(
+    computeVisualSignature(INITIAL_SETTINGS)
+  );
+
   // Trigger an initial Celestial Rose bloom on mount so the studio opens with live sacred geometry
   const hasBootedRef = useRef(false);
   useEffect(() => {
     if (hasBootedRef.current) return;
     hasBootedRef.current = true;
     const preset = STUDIO_PRESETS[0];
-    const merged: OrbitaSettings = {
-      ...DEFAULT_SETTINGS,
-      ...preset.settings,
-    };
-    setSettings(merged);
     const timer = window.setTimeout(() => {
-      canvasRef.current?.runAutoBloom(preset.autoBloomFrames, merged);
+      canvasRef.current?.runAutoBloom(preset.autoBloomFrames, INITIAL_SETTINGS);
     }, 80);
     return () => window.clearTimeout(timer);
   }, []);
+
+  // Auto-refresh canvas live whenever any drawing-affecting parameter changes
+  const visualParamsSignature = computeVisualSignature(settings);
+
+  useEffect(() => {
+    if (!settings.autoRefresh) return;
+    if (visualParamsSignature === lastRenderedSigRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      lastRenderedSigRef.current = visualParamsSignature;
+      canvasRef.current?.redraw(settings, {
+        animated: false,
+        pushHistory: false,
+        forceGenerateIfEmpty: false,
+      });
+    }, 80);
+
+    return () => window.clearTimeout(timer);
+  }, [visualParamsSignature, settings]);
 
   const handleSettingChange = useCallback(
     <K extends keyof OrbitaSettings>(key: K, value: OrbitaSettings[K]) => {
@@ -73,7 +122,8 @@ export default function App() {
         key !== 'showGuides' &&
         key !== 'guideOpacity' &&
         key !== 'autoOrbitActive' &&
-        key !== 'turntableSpeed'
+        key !== 'turntableSpeed' &&
+        key !== 'autoRefresh'
       ) {
         setActivePresetId(null);
       }
@@ -81,21 +131,52 @@ export default function App() {
     []
   );
 
+  const handleClear = useCallback(() => {
+    setSettings((prev) =>
+      prev.autoOrbitActive ? { ...prev, autoOrbitActive: false } : prev
+    );
+    canvasRef.current?.clear();
+  }, []);
+
+  const handleManualRedraw = useCallback(() => {
+    lastRenderedSigRef.current = computeVisualSignature(settings);
+    canvasRef.current?.redraw(settings, {
+      animated: true,
+      pushHistory: true,
+      forceGenerateIfEmpty: true,
+    });
+  }, [settings]);
+
   const handleApplyPreset = useCallback((preset: StudioPreset) => {
-    const merged: OrbitaSettings = {
-      ...DEFAULT_SETTINGS,
-      ...preset.settings,
-      showGuides: true,
-      autoOrbitActive: false,
-    };
-    setSettings(merged);
+    setSettings((prev) => {
+      const merged: OrbitaSettings = {
+        ...DEFAULT_SETTINGS,
+        ...preset.settings,
+        showGuides: prev.showGuides,
+        autoRefresh: prev.autoRefresh,
+        autoOrbitActive: false,
+      };
+      lastRenderedSigRef.current = computeVisualSignature(merged);
+      canvasRef.current?.runAutoBloom(preset.autoBloomFrames, merged);
+      return merged;
+    });
     setActivePresetId(preset.id);
-    canvasRef.current?.runAutoBloom(preset.autoBloomFrames, merged);
   }, []);
 
   const handleResetDefaults = useCallback(() => {
-    setSettings(DEFAULT_SETTINGS);
-    setActivePresetId(null);
+    const preset = STUDIO_PRESETS[0];
+    setSettings((prev) => {
+      const resetSettings: OrbitaSettings = {
+        ...DEFAULT_SETTINGS,
+        ...preset.settings,
+        autoRefresh: prev.autoRefresh,
+        autoOrbitActive: false,
+      };
+      lastRenderedSigRef.current = computeVisualSignature(resetSettings);
+      canvasRef.current?.runAutoBloom(preset.autoBloomFrames, resetSettings);
+      return resetSettings;
+    });
+    setActivePresetId(preset.id);
   }, []);
 
   const handleRandomizeHarmony = useCallback(() => {
@@ -128,6 +209,7 @@ export default function App() {
       autoOrbitActive: false,
     };
 
+    lastRenderedSigRef.current = computeVisualSignature(nextSettings);
     setSettings(nextSettings);
     setActivePresetId(null);
     canvasRef.current?.runAutoBloom(95, nextSettings);
@@ -187,9 +269,12 @@ export default function App() {
       if (key === 'g') {
         e.preventDefault();
         handleToggleGuides();
-      } else if (key === 'c') {
+      } else if (key === 'r' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
-        canvasRef.current?.clear();
+        handleManualRedraw();
+      } else if (key === 'c' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        handleClear();
       } else if (key === 'f') {
         e.preventDefault();
         setSidebarOpen((prev) => !prev);
@@ -208,7 +293,12 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleAutoOrbit, handleToggleGuides]);
+  }, [
+    handleClear,
+    handleManualRedraw,
+    handleToggleAutoOrbit,
+    handleToggleGuides,
+  ]);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#0b0e14] text-[#e6edf7]">
@@ -225,6 +315,8 @@ export default function App() {
               activePresetId={activePresetId}
               onChange={handleSettingChange}
               onApplyPreset={handleApplyPreset}
+              onRedraw={handleManualRedraw}
+              onClear={handleClear}
               onResetDefaults={handleResetDefaults}
               onRandomizeHarmony={handleRandomizeHarmony}
               onCloseMobile={() => setSidebarOpen(false)}
@@ -250,7 +342,9 @@ export default function App() {
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onUndo={() => canvasRef.current?.undo()}
           onRedo={() => canvasRef.current?.redo()}
-          onClear={() => canvasRef.current?.clear()}
+          onRedraw={handleManualRedraw}
+          onClear={handleClear}
+          onReset={handleResetDefaults}
           onToggleAutoOrbit={handleToggleAutoOrbit}
           onToggleGuides={handleToggleGuides}
           onToggleTurntable={handleToggleTurntable}

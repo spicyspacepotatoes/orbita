@@ -16,12 +16,19 @@ import {
 } from '../engine/orbitaMath';
 import { OrbitaSettings } from '../types/orbita';
 
+export interface RedrawOptions {
+  animated?: boolean;
+  pushHistory?: boolean;
+  forceGenerateIfEmpty?: boolean;
+}
+
 export interface MandalaCanvasHandle {
   clear: () => void;
   undo: () => void;
   redo: () => void;
   exportPng: (transparentBg: boolean) => void;
   runAutoBloom: (frames: number, overrideSettings?: OrbitaSettings) => void;
+  redraw: (overrideSettings?: OrbitaSettings, options?: RedrawOptions) => void;
   stampSeedRing: () => void;
 }
 
@@ -35,7 +42,27 @@ interface MandalaCanvasProps {
   onFirstInteract?: () => void;
 }
 
+interface RecordedPoint {
+  x: number;
+  y: number;
+  velocity: number;
+  timeOffset: number;
+}
+
+interface RecordedStroke {
+  points: RecordedPoint[];
+}
+
+interface HistoryEntry {
+  canvas: HTMLCanvasElement;
+  strokeCount: number;
+  hasBloom: boolean;
+  bloomSeed: number;
+  bloomFrames: number;
+}
+
 const MAX_HISTORY = 14;
+const DEFAULT_BLOOM_FRAMES = 110;
 
 export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>(
   function MandalaCanvas({ settings, onHistoryChange, onFirstInteract }, ref) {
@@ -46,8 +73,23 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
     const settingsRef = useRef<OrbitaSettings>(settings);
     settingsRef.current = settings;
 
-    const historyRef = useRef<HTMLCanvasElement[]>([]);
+    const historyRef = useRef<HistoryEntry[]>([]);
     const historyIndexRef = useRef<number>(-1);
+
+    // Recorded vector strokes & deterministic bloom seed so parameter changes can live-redraw
+    const recordedStrokesRef = useRef<RecordedStroke[]>([]);
+    const activeStrokeRef = useRef<RecordedStroke | null>(null);
+    const strokeStartTimeRef = useRef<number>(0);
+
+    const bloomMetaRef = useRef<{
+      hasBloom: boolean;
+      seedPhase: number;
+      frames: number;
+    }>({
+      hasBloom: false,
+      seedPhase: 0.72,
+      frames: DEFAULT_BLOOM_FRAMES,
+    });
 
     // Drawing pointer state
     const isDrawingRef = useRef(false);
@@ -117,17 +159,24 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
       if (idx < historyRef.current.length - 1) {
         const removed = historyRef.current.splice(idx + 1);
         for (const r of removed) {
-          r.width = 0;
-          r.height = 0;
+          r.canvas.width = 0;
+          r.canvas.height = 0;
         }
       }
 
-      historyRef.current.push(snap);
+      historyRef.current.push({
+        canvas: snap,
+        strokeCount: recordedStrokesRef.current.length,
+        hasBloom: bloomMetaRef.current.hasBloom,
+        bloomSeed: bloomMetaRef.current.seedPhase,
+        bloomFrames: bloomMetaRef.current.frames,
+      });
+
       if (historyRef.current.length > MAX_HISTORY) {
         const evicted = historyRef.current.shift();
         if (evicted) {
-          evicted.width = 0;
-          evicted.height = 0;
+          evicted.canvas.width = 0;
+          evicted.canvas.height = 0;
         }
       }
       historyIndexRef.current = historyRef.current.length - 1;
@@ -136,13 +185,25 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
 
     const restoreHistoryIndex = useCallback(
       (targetIndex: number) => {
-        const snap = historyRef.current[targetIndex];
-        if (!snap) return;
+        const entry = historyRef.current[targetIndex];
+        if (!entry) return;
+        bloomRef.current = null;
         const art = ensureArtCanvas();
         const actx = art.getContext('2d');
         if (!actx) return;
         actx.clearRect(0, 0, ART_SIZE, ART_SIZE);
-        actx.drawImage(snap, 0, 0);
+        actx.drawImage(entry.canvas, 0, 0);
+
+        recordedStrokesRef.current = recordedStrokesRef.current.slice(
+          0,
+          entry.strokeCount
+        );
+        bloomMetaRef.current = {
+          hasBloom: entry.hasBloom,
+          seedPhase: entry.bloomSeed,
+          frames: entry.bloomFrames,
+        };
+
         historyIndexRef.current = targetIndex;
         notifyHistory();
       },
@@ -153,6 +214,13 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
       bloomRef.current = null;
       orbitLastPtRef.current = null;
       orbitTrailRef.current = [];
+      recordedStrokesRef.current = [];
+      activeStrokeRef.current = null;
+      bloomMetaRef.current = {
+        hasBloom: false,
+        seedPhase: bloomMetaRef.current.seedPhase,
+        frames: DEFAULT_BLOOM_FRAMES,
+      };
       const art = ensureArtCanvas();
       const actx = art.getContext('2d');
       if (actx) {
@@ -199,6 +267,116 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
       [ensureArtCanvas]
     );
 
+    /**
+     * Synchronously renders a deterministic bloom onto the art canvas in one pass
+     * for instant Auto-Refresh feedback when sliders or parameter buttons change.
+     */
+    const renderBloomInstant = useCallback(
+      (
+        actx: CanvasRenderingContext2D,
+        cfg: OrbitaSettings,
+        seedPhase: number,
+        frames: number
+      ) => {
+        let phase = seedPhase;
+        let lastPt = sampleAutoOrbitPoint(
+          cfg.autoOrbitCurve,
+          phase,
+          cfg.orbitHarmonicP,
+          cfg.orbitHarmonicQ
+        );
+        const trail: Point2D[] = [lastPt];
+        let stampAccum = 0;
+
+        for (let f = 0; f < frames; f++) {
+          phase += 0.055 * cfg.orbitSpeed;
+          const nextPt = sampleAutoOrbitPoint(
+            cfg.autoOrbitCurve,
+            phase,
+            cfg.orbitHarmonicP,
+            cfg.orbitHarmonicQ
+          );
+          const dist = Math.hypot(nextPt.x - lastPt.x, nextPt.y - lastPt.y);
+          stampAccum += dist;
+          renderSymmetricalStroke(
+            actx,
+            {
+              from: lastPt,
+              to: nextPt,
+              velocity: dist * 0.45,
+              time: 1.5 + phase * 0.25,
+              trail,
+              stampAccum,
+            },
+            cfg
+          );
+          if (stampAccum > cfg.brushSize * 3.5) {
+            stampAccum = 0;
+          }
+          trail.push(nextPt);
+          if (trail.length > 18) trail.shift();
+          lastPt = nextPt;
+        }
+      },
+      []
+    );
+
+    /**
+     * Replays all recorded freehand strokes using the provided settings.
+     */
+    const renderRecordedStrokes = useCallback(
+      (actx: CanvasRenderingContext2D, cfg: OrbitaSettings) => {
+        for (const stroke of recordedStrokesRef.current) {
+          const pts = stroke.points;
+          if (pts.length === 0) continue;
+
+          const trail: Point2D[] = [{ x: pts[0].x, y: pts[0].y }];
+          let stampAccum = 0;
+
+          if (pts.length === 1) {
+            renderSymmetricalStroke(
+              actx,
+              {
+                from: pts[0],
+                to: { x: pts[0].x + 0.4, y: pts[0].y + 0.4 },
+                velocity: 0,
+                time: 1.0 + pts[0].timeOffset,
+                trail,
+                stampAccum: 999,
+              },
+              cfg
+            );
+            continue;
+          }
+
+          for (let i = 1; i < pts.length; i++) {
+            const prev = pts[i - 1];
+            const curr = pts[i];
+            const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+            stampAccum += dist;
+            renderSymmetricalStroke(
+              actx,
+              {
+                from: prev,
+                to: curr,
+                velocity: curr.velocity,
+                time: 1.0 + curr.timeOffset,
+                trail,
+                stampAccum,
+              },
+              cfg
+            );
+            if (stampAccum > cfg.brushSize * 3.5) {
+              stampAccum = 0;
+            }
+            trail.push({ x: curr.x, y: curr.y });
+            if (trail.length > 18) trail.shift();
+          }
+        }
+      },
+      []
+    );
+
     const runAutoBloom = useCallback(
       (frames: number, overrideSettings?: OrbitaSettings) => {
         const art = ensureArtCanvas();
@@ -208,15 +386,28 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
         }
         orbitLastPtRef.current = null;
         orbitTrailRef.current = [];
+        recordedStrokesRef.current = [];
+        activeStrokeRef.current = null;
 
         const cfg = overrideSettings ?? settingsRef.current;
         if (frames <= 0) {
           bloomRef.current = null;
+          bloomMetaRef.current = {
+            hasBloom: false,
+            seedPhase: bloomMetaRef.current.seedPhase,
+            frames: DEFAULT_BLOOM_FRAMES,
+          };
           pushHistorySnapshot();
           return;
         }
 
         const startPhase = Math.random() * Math.PI * 2;
+        bloomMetaRef.current = {
+          hasBloom: true,
+          seedPhase: startPhase,
+          frames,
+        };
+
         const startPt = sampleAutoOrbitPoint(
           cfg.autoOrbitCurve,
           startPhase,
@@ -236,6 +427,94 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
       [ensureArtCanvas, pushHistorySnapshot]
     );
 
+    const redraw = useCallback(
+      (overrideSettings?: OrbitaSettings, options?: RedrawOptions) => {
+        const cfg = overrideSettings ?? settingsRef.current;
+        const animated = options?.animated ?? false;
+        const shouldPushHistory = options?.pushHistory ?? true;
+        const forceGenerateIfEmpty = options?.forceGenerateIfEmpty ?? true;
+
+        const hasStrokes = recordedStrokesRef.current.length > 0;
+        const hasBloom = bloomMetaRef.current.hasBloom;
+
+        // If canvas was explicitly cleared and auto-refresh is firing passively, keep canvas clean
+        if (!hasStrokes && !hasBloom && !forceGenerateIfEmpty) {
+          return;
+        }
+
+        // Do not wipe canvas into invisible erased lines when user switches to eraser
+        if (cfg.brushType === 'eraser' && !forceGenerateIfEmpty) {
+          return;
+        }
+
+        const art = ensureArtCanvas();
+        const actx = art.getContext('2d');
+        if (!actx) return;
+
+        bloomRef.current = null;
+        orbitLastPtRef.current = null;
+        orbitTrailRef.current = [];
+        actx.clearRect(0, 0, ART_SIZE, ART_SIZE);
+
+        if (hasStrokes) {
+          // If bloom was underneath freehand strokes, redraw bloom first if it exists
+          if (hasBloom) {
+            renderBloomInstant(
+              actx,
+              cfg,
+              bloomMetaRef.current.seedPhase,
+              bloomMetaRef.current.frames
+            );
+          }
+          renderRecordedStrokes(actx, cfg);
+          if (shouldPushHistory) {
+            pushHistorySnapshot();
+          }
+          return;
+        }
+
+        // Generative redraw using deterministic seed (or new seed if canvas was blank)
+        const frames = bloomMetaRef.current.frames || DEFAULT_BLOOM_FRAMES;
+        const seedPhase = hasBloom
+          ? bloomMetaRef.current.seedPhase
+          : Math.random() * Math.PI * 2;
+
+        bloomMetaRef.current = {
+          hasBloom: true,
+          seedPhase,
+          frames,
+        };
+
+        if (animated) {
+          const startPt = sampleAutoOrbitPoint(
+            cfg.autoOrbitCurve,
+            seedPhase,
+            cfg.orbitHarmonicP,
+            cfg.orbitHarmonicQ
+          );
+          bloomRef.current = {
+            remaining: frames,
+            phase: seedPhase,
+            lastPt: startPt,
+            trail: [startPt],
+            stampAccum: 0,
+            config: { ...cfg },
+          };
+        } else {
+          renderBloomInstant(actx, cfg, seedPhase, frames);
+          if (shouldPushHistory) {
+            pushHistorySnapshot();
+          }
+        }
+      },
+      [
+        ensureArtCanvas,
+        pushHistorySnapshot,
+        renderBloomInstant,
+        renderRecordedStrokes,
+      ]
+    );
+
     const stampSeedRing = useCallback(() => {
       const art = ensureArtCanvas();
       const actx = art.getContext('2d');
@@ -251,15 +530,25 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
 
       let prev: Point2D | null = null;
       const trail: Point2D[] = [];
+      const strokePoints: RecordedPoint[] = [];
       let accum = 0;
 
       for (let i = 0; i <= steps; i++) {
-        const t = (i / steps) * (Math.PI * 2) / Math.max(2, cfg.folds) * 2.2;
+        const t =
+          ((i / steps) * (Math.PI * 2)) / Math.max(2, cfg.folds) * 2.2;
         const r = baseRadius + Math.sin(t * lobes * 2) * waveAmp;
         const pt: Point2D = {
           x: Math.cos(startAngle + t) * r,
           y: Math.sin(startAngle + t) * r,
         };
+        const vel = prev ? Math.hypot(pt.x - prev.x, pt.y - prev.y) * 0.5 : 0;
+        strokePoints.push({
+          x: pt.x,
+          y: pt.y,
+          velocity: vel,
+          timeOffset: i * 0.04,
+        });
+
         if (prev) {
           const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
           accum += dist;
@@ -268,7 +557,7 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
             {
               from: prev,
               to: pt,
-              velocity: dist * 0.5,
+              velocity: vel,
               time: nowSec + i * 0.04,
               trail,
               stampAccum: accum,
@@ -282,6 +571,7 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
         prev = pt;
       }
 
+      recordedStrokesRef.current.push({ points: strokePoints });
       pushHistorySnapshot();
     }, [ensureArtCanvas, pushHistorySnapshot]);
 
@@ -301,11 +591,13 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
         },
         exportPng,
         runAutoBloom,
+        redraw,
         stampSeedRing,
       }),
       [
         clearCanvas,
         exportPng,
+        redraw,
         restoreHistoryIndex,
         runAutoBloom,
         stampSeedRing,
@@ -428,7 +720,7 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
                   from: bloom.lastPt,
                   to: nextPt,
                   velocity: dist * 0.45,
-                  time: timeSec + bloom.phase * 0.25,
+                  time: 1.5 + bloom.phase * 0.25,
                   trail: bloom.trail,
                   stampAccum: bloom.stampAccum,
                 },
@@ -473,7 +765,7 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
                 {
                   from: orbitLastPtRef.current,
                   to: nextPt,
-                  velocity: dist / Math.max(0.016, dt) * 0.015,
+                  velocity: (dist / Math.max(0.016, dt)) * 0.015,
                   time: timeSec,
                   trail: orbitTrailRef.current,
                   stampAccum: orbitStampAccumRef.current,
@@ -581,13 +873,23 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
       const pt = clientToArtPoint(e.clientX, e.clientY);
       if (!pt) return;
 
+      const now = performance.now();
       onFirstInteract?.();
       isDrawingRef.current = true;
       smoothedPtRef.current = pt;
       hoverPtRef.current = pt;
       trailRef.current = [pt];
       stampAccumRef.current = 0;
-      lastMoveTimeRef.current = performance.now();
+      lastMoveTimeRef.current = now;
+      strokeStartTimeRef.current = now;
+
+      if (settingsRef.current.brushType !== 'eraser') {
+        activeStrokeRef.current = {
+          points: [{ x: pt.x, y: pt.y, velocity: 0, timeOffset: 0 }],
+        };
+      } else {
+        activeStrokeRef.current = null;
+      }
 
       // Draw initial dot touch so single clicks leave a symmetrical star mark
       const actx = ensureArtCanvas().getContext('2d');
@@ -598,7 +900,7 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
             from: pt,
             to: { x: pt.x + 0.4, y: pt.y + 0.4 },
             velocity: 0,
-            time: performance.now() / 1000,
+            time: now / 1000,
             trail: trailRef.current,
             stampAccum: 999,
           },
@@ -630,6 +932,15 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
       const dtMs = Math.max(4, now - lastMoveTimeRef.current);
       const velocity = (dist / dtMs) * 16;
       lastMoveTimeRef.current = now;
+
+      if (activeStrokeRef.current) {
+        activeStrokeRef.current.points.push({
+          x: next.x,
+          y: next.y,
+          velocity,
+          timeOffset: (now - strokeStartTimeRef.current) / 1000,
+        });
+      }
 
       stampAccumRef.current += dist;
 
@@ -666,6 +977,10 @@ export const MandalaCanvas = forwardRef<MandalaCanvasHandle, MandalaCanvasProps>
       isDrawingRef.current = false;
       smoothedPtRef.current = null;
       trailRef.current = [];
+      if (activeStrokeRef.current && activeStrokeRef.current.points.length > 0) {
+        recordedStrokesRef.current.push(activeStrokeRef.current);
+      }
+      activeStrokeRef.current = null;
       pushHistorySnapshot();
     };
 

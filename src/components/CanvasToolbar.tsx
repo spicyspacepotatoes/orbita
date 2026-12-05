@@ -8,6 +8,8 @@ import {
   Pause,
   Play,
   Redo2,
+  RefreshCw,
+  RotateCcw,
   RotateCw,
   Sparkles,
   Trash2,
@@ -24,7 +26,9 @@ interface CanvasToolbarProps {
   onToggleSidebar: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  onRedraw: () => void;
   onClear: () => void;
+  onReset: () => void;
   onToggleAutoOrbit: () => void;
   onToggleGuides: () => void;
   onToggleTurntable: () => void;
@@ -41,7 +45,9 @@ export function CanvasToolbar({
   onToggleSidebar,
   onUndo,
   onRedo,
+  onRedraw,
   onClear,
+  onReset,
   onToggleAutoOrbit,
   onToggleGuides,
   onToggleTurntable,
@@ -56,7 +62,7 @@ export function CanvasToolbar({
     <>
       {/* Top-left floating toggle when sidebar is collapsed or on mobile */}
       <div className="pointer-events-none absolute top-4 left-4 right-4 z-20 flex items-center justify-between gap-3">
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onToggleSidebar}
@@ -75,7 +81,7 @@ export function CanvasToolbar({
           </button>
 
           {/* Quiet unboxed geometry readout */}
-          <div className="hidden md:flex items-center gap-2 px-2 text-xs text-[#8b98b0] font-mono tabular-nums">
+          <div className="hidden xl:flex items-center gap-2 px-2 text-xs text-[#8b98b0] font-mono tabular-nums whitespace-nowrap">
             <span>{settings.folds}-fold</span>
             <span aria-hidden="true">·</span>
             <span>{settings.mirror ? 'Dihedral mirror' : 'Cyclic rotation'}</span>
@@ -91,7 +97,7 @@ export function CanvasToolbar({
         </div>
 
         {/* Right studio action bar */}
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[#232b3b] bg-[#131822]/90 p-1.5 backdrop-blur-md">
+        <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-[#232b3b] bg-[#131822]/90 p-1.5 backdrop-blur-md">
           <button
             type="button"
             onClick={onUndo}
@@ -119,7 +125,7 @@ export function CanvasToolbar({
             type="button"
             onClick={onToggleAutoOrbit}
             title="Play or pause auto-orbit spirograph (Space)"
-            className={`flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#38bdf8] ${
+            className={`flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#38bdf8] ${
               settings.autoOrbitActive
                 ? 'bg-[#38bdf8] text-[#0b0e14] hover:bg-[#7dd3fc]'
                 : 'text-[#e6edf7] hover:bg-[#1c2433]'
@@ -130,9 +136,23 @@ export function CanvasToolbar({
             ) : (
               <Play className="h-3.5 w-3.5" />
             )}
-            <span className="hidden sm:inline">
-              {settings.autoOrbitActive ? 'Pause Orbit' : 'Auto-Orbit'}
+            <span className="hidden md:inline">
+              {settings.autoOrbitActive ? 'Pause' : 'Orbit'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRedraw}
+            title="Manual redraw with current parameters (R)"
+            className={`flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#38bdf8] ${
+              !settings.autoRefresh
+                ? 'bg-[#38bdf8]/18 text-[#38bdf8] hover:bg-[#38bdf8]/28'
+                : 'text-[#e6edf7] hover:bg-[#1c2433]'
+            }`}
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-[#38bdf8]" />
+            <span className="hidden sm:inline">Redraw</span>
           </button>
 
           <button
@@ -142,7 +162,7 @@ export function CanvasToolbar({
             className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#e6edf7] transition-colors hover:bg-[#1c2433] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
           >
             <Sparkles className="h-3.5 w-3.5 text-[#38bdf8]" />
-            <span className="hidden lg:inline">Add Ring</span>
+            <span className="hidden 2xl:inline">Add Ring</span>
           </button>
 
           <button
@@ -180,14 +200,26 @@ export function CanvasToolbar({
             )}
           </button>
 
+          <div className="mx-0.5 h-5 w-px bg-[#232b3b]" aria-hidden="true" />
+
           <button
             type="button"
             onClick={onClear}
-            title="Clear canvas (C)"
-            aria-label="Clear canvas"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-[#8b98b0] transition-colors hover:bg-[#f43f5e]/15 hover:text-[#f43f5e] focus-visible:outline-2 focus-visible:outline-[#f43f5e]"
+            title="Clear screen (C)"
+            className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#e6edf7] transition-colors hover:bg-[#f43f5e]/15 hover:text-[#fb7185] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#f43f5e]"
           >
-            <Trash2 className="h-4 w-4" />
+            <Trash2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Clear</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onReset}
+            title="Reset all parameters and canvas"
+            className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#8b98b0] transition-colors hover:bg-[#1c2433] hover:text-[#e6edf7] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Reset</span>
           </button>
 
           <div className="mx-0.5 h-5 w-px bg-[#232b3b]" aria-hidden="true" />
@@ -247,15 +279,17 @@ export function CanvasToolbar({
         </div>
       </div>
 
-      {/* Subtle bottom-center drawing hint that fades once user interacts */}
-      <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 -translate-x-1/2 hidden sm:flex items-center gap-3 text-[11px] text-[#8b98b0]/80 font-mono">
-        <span>Drag anywhere to draw</span>
+      {/* Subtle bottom-center keyboard hints */}
+      <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 -translate-x-1/2 hidden sm:flex items-center gap-3 text-[11px] text-[#8b98b0]/80 font-mono whitespace-nowrap">
+        <span>Drag to draw</span>
         <span aria-hidden="true">·</span>
-        <span>Space: Auto-Orbit</span>
+        <span>R: Redraw</span>
+        <span aria-hidden="true">·</span>
+        <span>C: Clear</span>
+        <span aria-hidden="true">·</span>
+        <span>Space: Orbit</span>
         <span aria-hidden="true">·</span>
         <span>G: Guides</span>
-        <span aria-hidden="true">·</span>
-        <span>[ / ]: Brush size</span>
       </div>
     </>
   );

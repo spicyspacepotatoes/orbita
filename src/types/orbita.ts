@@ -55,9 +55,10 @@ export interface OrbitaSettings {
   turntableSpeed: number; // -1.5 to 1.5 rad/s
   fadeTrails: boolean;
 
-  // Guides
+  // Guides & Refresh
   showGuides: boolean;
   guideOpacity: number; // 0.05 to 0.5
+  autoRefresh: boolean;
 }
 
 export interface StudioPreset {
@@ -133,6 +134,7 @@ export const DEFAULT_SETTINGS: OrbitaSettings = {
 
   showGuides: true,
   guideOpacity: 0.16,
+  autoRefresh: true,
 };
 
 export const STUDIO_PRESETS: StudioPreset[] = [

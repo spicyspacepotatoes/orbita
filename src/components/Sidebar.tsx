@@ -11,7 +11,7 @@ import {
   STUDIO_PRESETS,
   StudioPreset,
 } from '../types/orbita';
-import { RotateCcw, Shuffle, X } from 'lucide-react';
+import { RefreshCw, RotateCcw, Shuffle, Trash2, X } from 'lucide-react';
 
 interface SidebarProps {
   settings: OrbitaSettings;
@@ -21,6 +21,8 @@ interface SidebarProps {
     value: OrbitaSettings[K]
   ) => void;
   onApplyPreset: (preset: StudioPreset) => void;
+  onRedraw: () => void;
+  onClear: () => void;
   onResetDefaults: () => void;
   onRandomizeHarmony: () => void;
   onCloseMobile?: () => void;
@@ -104,11 +106,18 @@ function SliderControl({
 interface ToggleRowProps {
   label: string;
   description?: string;
+  statusText?: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
 }
 
-function ToggleRow({ label, description, checked, onChange }: ToggleRowProps) {
+function ToggleRow({
+  label,
+  description,
+  statusText,
+  checked,
+  onChange,
+}: ToggleRowProps) {
   return (
     <button
       type="button"
@@ -123,21 +132,32 @@ function ToggleRow({ label, description, checked, onChange }: ToggleRowProps) {
           <div className="text-[11px] text-[#8b98b0]">{description}</div>
         )}
       </div>
-      <span
-        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-          checked
-            ? 'border-[#38bdf8] bg-[#38bdf8]/25'
-            : 'border-[#2b3548] bg-[#1c2433]'
-        }`}
-      >
+      <div className="flex items-center gap-2 shrink-0">
+        {statusText && (
+          <span
+            className={`font-mono text-[11px] ${
+              checked ? 'text-[#38bdf8]' : 'text-[#8b98b0]'
+            }`}
+          >
+            {statusText}
+          </span>
+        )}
         <span
-          className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
             checked
-              ? 'translate-x-4 bg-[#38bdf8]'
-              : 'translate-x-0.5 bg-[#8b98b0]'
+              ? 'border-[#38bdf8] bg-[#38bdf8]/25'
+              : 'border-[#2b3548] bg-[#1c2433]'
           }`}
-        />
-      </span>
+        >
+          <span
+            className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+              checked
+                ? 'translate-x-4 bg-[#38bdf8]'
+                : 'translate-x-0.5 bg-[#8b98b0]'
+            }`}
+          />
+        </span>
+      </div>
     </button>
   );
 }
@@ -147,6 +167,8 @@ export function Sidebar({
   activePresetId,
   onChange,
   onApplyPreset,
+  onRedraw,
+  onClear,
   onResetDefaults,
   onRandomizeHarmony,
   onCloseMobile,
@@ -201,15 +223,6 @@ export function Sidebar({
             <Shuffle className="h-3.5 w-3.5" />
             <span>Mutate</span>
           </button>
-          <button
-            type="button"
-            onClick={onResetDefaults}
-            title="Reset studio parameters"
-            aria-label="Reset studio parameters"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8b98b0] transition-colors hover:bg-[#1c2433] hover:text-[#e6edf7] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
           {onCloseMobile && (
             <button
               type="button"
@@ -222,6 +235,55 @@ export function Sidebar({
           )}
         </div>
       </header>
+
+      {/* Pinned Canvas & Refresh Controls */}
+      <div className="border-b border-[#232b3b] px-5 py-3 space-y-2.5">
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={onRedraw}
+            title="Redraw mandala with current parameters (R)"
+            className={`flex h-9 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-[#38bdf8] ${
+              !settings.autoRefresh
+                ? 'border-[#38bdf8] bg-[#38bdf8] text-[#0b0e14] hover:bg-[#7dd3fc]'
+                : 'border-[#38bdf8]/45 bg-[#38bdf8]/12 text-[#38bdf8] hover:bg-[#38bdf8]/20'
+            }`}
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+            <span>Redraw</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClear}
+            title="Clear the screen while keeping settings (C)"
+            className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#232b3b] bg-[#1c2433] px-2 text-xs font-medium text-[#e6edf7] whitespace-nowrap transition-colors hover:border-[#f43f5e]/45 hover:bg-[#f43f5e]/15 hover:text-[#fb7185] focus-visible:outline-2 focus-visible:outline-[#f43f5e]"
+          >
+            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            <span>Clear</span>
+          </button>
+          <button
+            type="button"
+            onClick={onResetDefaults}
+            title="Reset all parameters and canvas to defaults"
+            className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#232b3b] bg-[#1c2433] px-2 text-xs font-medium text-[#e6edf7] whitespace-nowrap transition-colors hover:bg-[#263145] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
+          >
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+            <span>Reset</span>
+          </button>
+        </div>
+
+        <ToggleRow
+          label="Auto-Refresh"
+          description={
+            settings.autoRefresh
+              ? 'Redraws live as parameters change'
+              : 'Use Redraw button to apply changes'
+          }
+          statusText={settings.autoRefresh ? 'Auto' : 'Manual'}
+          checked={settings.autoRefresh}
+          onChange={(v) => onChange('autoRefresh', v)}
+        />
+      </div>
 
       {/* Scrollable Control Deck */}
       <div className="orbita-scroll flex-1 overflow-y-auto px-5 py-4 space-y-6">
