@@ -1,0 +1,8 @@
+{
+  "name": "ORBITA — Recursive Mandala & Kaleidoscope Studio",
+  "description": "Interactive recursive mandala, dihedral kaleidoscope, and harmonic spirograph studio with fractal echoes, luminous brushes, and high-resolution export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
